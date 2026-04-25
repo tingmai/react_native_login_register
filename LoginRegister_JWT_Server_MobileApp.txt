@@ -1,0 +1,2037 @@
+React Native Register/ Login
+
+
+Server:
+
+
+Complete JWT Authentication API for Laravel 12
+
+=======================================================================
+
+Project Setup & Installation
+
+
+# Create new Laravel project
+composer create-project laravel/laravel laravel-jwt-api
+cd laravel-jwt-api
+
+# Install JWT package
+composer require tymon/jwt-auth
+
+# Install API package (Laravel 12)
+php artisan install:api
+
+# Publish JWT configuration
+php artisan vendor:publish --provider="Tymon\JWTAuth\Providers\LaravelServiceProvider"
+
+# Generate JWT secret
+php artisan jwt:secret
+
+
+================================================================
+Environment Configuration
+Update your .env file:
+
+
+env
+APP_NAME="Laravel JWT API"
+APP_ENV=local
+APP_DEBUG=true
+APP_URL=http://localhost:8000
+
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=laravel_jwt
+DB_USERNAME=root
+DB_PASSWORD=
+
+JWT_SECRET=your-generated-secret-here
+JWT_TTL=60
+JWT_REFRESH_TTL=20160
+Configuration Files
+config/auth.php 
+
+=============================================
+
+
+<?php
+
+return [
+    'defaults' => [
+        'guard' => 'api',
+        'passwords' => 'users',
+    ],
+
+    'guards' => [
+        'web' => [
+            'driver' => 'session',
+            'provider' => 'users',
+        ],
+
+        'api' => [
+            'driver' => 'jwt',
+            'provider' => 'users',
+        ],
+    ],
+
+    'providers' => [
+        'users' => [
+            'driver' => 'eloquent',
+            'model' => App\Models\User::class,
+        ],
+    ],
+];
+
+===============================================================
+User Model Setup
+================================================================
+app/Models/User.php 
+
+
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Notifications\Notifiable;
+use Tymon\JWTAuth\Contracts\JWTSubject;
+
+class User extends Authenticatable implements JWTSubject
+{
+    use HasFactory, Notifiable;
+
+    protected $fillable = [
+        'name',
+        'email',
+        'password',
+    ];
+
+    protected $hidden = [
+        'password',
+        'remember_token',
+    ];
+
+    protected $casts = [
+        'email_verified_at' => 'datetime',
+        'password' => 'hashed',
+    ];
+
+    // JWT required methods
+    public function getJWTIdentifier()
+    {
+        return $this->getKey();
+    }
+
+    public function getJWTCustomClaims()
+    {
+        return [
+            'email' => $this->email,
+            'user_id' => $this->id,
+            'login_time' => now()->timestamp,
+        ];
+    }
+}
+
+=============================================================
+Database Migration
+===============================================================
+
+
+database/migrations/2025_01_01_000000_create_users_table.php
+
+
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('users', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->string('email')->unique();
+            $table->string('password');
+            $table->timestamp('email_verified_at')->nullable();
+            $table->rememberToken();
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('users');
+    }
+};
+
+
+================================================================
+Authentication Controller
+==================================================================
+
+app/Http/Controllers/AuthController.php 
+
+
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Validator;
+use Tymon\JWTAuth\Facades\JWTAuth;
+
+class AuthController extends Controller
+{
+    public function __construct()
+    {
+        $this->middleware('auth:api', ['except' => ['login', 'register']]);
+    }
+
+    /**
+     * Register a new user
+     */
+    public function register(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'name' => 'required|string|max:255',
+            'email' => 'required|string|email|max:255|unique:users',
+            'password' => 'required|string|min:6|confirmed',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Validation failed',
+                'errors' => $validator->errors()
+            ], 422);
+        }
+
+        $user = User::create([
+            'name' => $request->name,
+            'email' => $request->email,
+            'password' => bcrypt($request->password),
+        ]);
+
+        $token = Auth::login($user);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'User registered successfully',
+            'user' => $user,
+            'authorisation' => [
+                'token' => $token,
+                'type' => 'bearer',
+                'expires_in' => auth()->factory()->getTTL() * 60
+            ]
+        ], 201);
+    }
+
+    /**
+     * Login user and create token
+     */
+    public function login(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'email' => 'required|email',
+            'password' => 'required|string',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Validation failed',
+                'errors' => $validator->errors()
+            ], 422);
+        }
+
+        $credentials = $request->only('email', 'password');
+
+        if (!$token = Auth::attempt($credentials)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Invalid credentials'
+            ], 401);
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Login successful',
+            'user' => Auth::user(),
+            'authorisation' => [
+                'token' => $token,
+                'type' => 'bearer',
+                'expires_in' => auth()->factory()->getTTL() * 60
+            ]
+        ]);
+    }
+
+    /**
+     * Get authenticated user
+     */
+    public function me()
+    {
+        return response()->json([
+            'status' => 'success',
+            'user' => Auth::user()
+        ]);
+    }
+
+    /**
+     * Logout user (invalidate token)
+     */
+    public function logout()
+    {
+        Auth::logout();
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Successfully logged out'
+        ]);
+    }
+
+    /**
+     * Refresh token
+     */
+    public function refresh()
+    {
+        return response()->json([
+            'status' => 'success',
+            'user' => Auth::user(),
+            'authorisation' => [
+                'token' => Auth::refresh(),
+                'type' => 'bearer',
+                'expires_in' => auth()->factory()->getTTL() * 60
+            ]
+        ]);
+    }
+}
+
+============================================================
+API Routes
+routes/api.php 
+
+
+<?php
+
+use App\Http\Controllers\AuthController;
+use Illuminate\Support\Facades\Route;
+
+// Public routes
+Route::post('/register', [AuthController::class, 'register']);
+Route::post('/login', [AuthController::class, 'login']);
+
+// Protected routes (require JWT token)
+Route::middleware(['auth:api'])->group(function () {
+    Route::get('/me', [AuthController::class, 'me']);
+    Route::post('/logout', [AuthController::class, 'logout']);
+    Route::post('/refresh', [AuthController::class, 'refresh']);
+});
+
+
+
+==========================
+
+
+
+
+
+Mobile Application:
+
+
+===================================================================
+
+Complete React Native Expo Authentication App (Pure JavaScript)
+Project Setup
+======================================================================
+
+
+# Create new Expo project with JavaScript template
+npx create-expo-app LaravelAuthApp
+cd LaravelAuthApp
+
+======================================================================
+
+# Install required dependencies
+npm install @react-navigation/native @react-navigation/stack
+npm install react-native-screens react-native-safe-area-context
+npm install axios
+npm install @react-native-async-storage/async-storage
+npm install react-native-gesture-handler
+npm install react-native-vector-icons
+
+# For iOS (if developing for iOS)
+npx expo install react-native-gesture-handler react-native-screens
+
+
+=====================================================================
+
+
+
+Project Structure
+
+LaravelAuthApp/
+├── src/
+│   ├── components/
+│   │   ├── InputField.js
+│   │   ├── CustomButton.js
+│   │   └── LoadingSpinner.js
+│   ├── screens/
+│   │   ├── LoginScreen.js
+│   │   ├── RegisterScreen.js
+│   │   ├── HomeScreen.js
+│   │   ├── ProfileScreen.js
+│   │   └── LogoutScreen.js
+│   ├── services/
+│   │   ├── api.js
+│   │   └── authService.js
+│   ├── contexts/
+│   │   └── AuthContext.js
+│   ├── utils/
+│   │   ├── storage.js
+│   │   └── validation.js
+│   └── constants/
+│       ├── colors.js
+│       └── config.js
+├── App.js
+├── app.json
+├── package.json
+└── babel.config.js
+
+
+===============================================
+Core Files Implementation
+=================================================
+
+
+1. Constants Configuration
+src/constants/colors.js
+
+javascript
+export const COLORS = {
+    primary: '#6366f1',
+    secondary: '#8b5cf6',
+    background: '#f9fafb',
+    white: '#ffffff',
+    black: '#000000',
+    error: '#ef4444',
+    success: '#10b981',
+    warning: '#f59e0b',
+    text: '#1f2937',
+    textLight: '#6b7280',
+    border: '#e5e7eb',
+};
+
+=============================================
+src/constants/config.js
+===============================================
+
+javascript
+export const API_CONFIG = {
+    // For Android Emulator
+    BASE_URL: 'http://10.0.2.2:8000/api',
+    // For iOS Simulator
+    // BASE_URL: 'http://localhost:8000/api',
+    // For Physical Device (replace with your computer's IP)
+    // BASE_URL: 'http://192.168.1.100:8000/api',
+    TIMEOUT: 10000,
+};
+
+export const STORAGE_KEYS = {
+    TOKEN: '@auth_token',
+    USER_DATA: '@user_data',
+};
+2. Components
+src/components/InputField.js
+
+javascript
+import React, { useState } from 'react';
+import {
+    View,
+    TextInput,
+    Text,
+    StyleSheet,
+    TouchableOpacity,
+} from 'react-native';
+import { COLORS } from '../constants/colors';
+
+export const InputField = ({ 
+    label, 
+    error, 
+    secureTextEntry, 
+    value, 
+    onChangeText, 
+    placeholder,
+    keyboardType = 'default',
+    autoCapitalize = 'none'
+}) => {
+    const [showPassword, setShowPassword] = useState(false);
+
+    return (
+        <View style={styles.container}>
+            <Text style={styles.label}>{label}</Text>
+            <View style={[styles.inputContainer, error && styles.inputError]}>
+                <TextInput
+                    style={styles.input}
+                    placeholder={placeholder}
+                    placeholderTextColor={COLORS.textLight}
+                    value={value}
+                    onChangeText={onChangeText}
+                    secureTextEntry={secureTextEntry && !showPassword}
+                    keyboardType={keyboardType}
+                    autoCapitalize={autoCapitalize}
+                />
+                {secureTextEntry && (
+                    <TouchableOpacity
+                        onPress={() => setShowPassword(!showPassword)}
+                        style={styles.eyeButton}
+                    >
+                        <Text style={styles.eyeText}>
+                            {showPassword ? '👁️' : '👁️‍🗨️'}
+                        </Text>
+                    </TouchableOpacity>
+                )}
+            </View>
+            {error && <Text style={styles.errorText}>{error}</Text>}
+        </View>
+    );
+};
+
+const styles = StyleSheet.create({
+    container: {
+        marginBottom: 20,
+    },
+    label: {
+        fontSize: 14,
+        fontWeight: '500',
+        color: COLORS.text,
+        marginBottom: 8,
+    },
+    inputContainer: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        borderRadius: 12,
+        backgroundColor: COLORS.white,
+    },
+    input: {
+        flex: 1,
+        paddingHorizontal: 16,
+        paddingVertical: 12,
+        fontSize: 16,
+        color: COLORS.text,
+    },
+    inputError: {
+        borderColor: COLORS.error,
+    },
+    errorText: {
+        color: COLORS.error,
+        fontSize: 12,
+        marginTop: 4,
+    },
+    eyeButton: {
+        padding: 12,
+    },
+    eyeText: {
+        fontSize: 18,
+    },
+});
+
+==========================================
+src/components/CustomButton.js
+===============================================
+
+javascript
+import React from 'react';
+import {
+    TouchableOpacity,
+    Text,
+    StyleSheet,
+    ActivityIndicator,
+} from 'react-native';
+import { COLORS } from '../constants/colors';
+
+export const CustomButton = ({ 
+    title, 
+    onPress, 
+    loading = false, 
+    variant = 'primary',
+    disabled = false 
+}) => {
+    return (
+        <TouchableOpacity
+            style={[
+                styles.button,
+                styles[variant],
+                (loading || disabled) && styles.buttonDisabled,
+            ]}
+            onPress={onPress}
+            disabled={loading || disabled}
+        >
+            {loading ? (
+                <ActivityIndicator color={COLORS.white} />
+            ) : (
+                <Text style={styles.buttonText}>{title}</Text>
+            )}
+        </TouchableOpacity>
+    );
+};
+
+const styles = StyleSheet.create({
+    button: {
+        paddingVertical: 14,
+        borderRadius: 12,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    primary: {
+        backgroundColor: COLORS.primary,
+    },
+    secondary: {
+        backgroundColor: COLORS.secondary,
+    },
+    danger: {
+        backgroundColor: COLORS.error,
+    },
+    buttonDisabled: {
+        opacity: 0.6,
+    },
+    buttonText: {
+        color: COLORS.white,
+        fontSize: 16,
+        fontWeight: '600',
+    },
+});
+
+================================================
+src/components/LoadingSpinner.js
+===============================================
+
+
+javascript
+import React from 'react';
+import { View, ActivityIndicator, StyleSheet } from 'react-native';
+import { COLORS } from '../constants/colors';
+
+export const LoadingSpinner = () => {
+    return (
+        <View style={styles.container}>
+            <ActivityIndicator size="large" color={COLORS.primary} />
+        </View>
+    );
+};
+
+const styles = StyleSheet.create({
+    container: {
+        flex: 1,
+        justifyContent: 'center',
+        alignItems: 'center',
+        backgroundColor: COLORS.background,
+    },
+});
+
+=====================================
+3. Utils
+========================================
+
+
+src/utils/storage.js
+
+javascript
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { STORAGE_KEYS } from '../constants/config';
+
+export const storeData = async (key, value) => {
+    try {
+        const jsonValue = JSON.stringify(value);
+        await AsyncStorage.setItem(key, jsonValue);
+        return true;
+    } catch (error) {
+        console.error('Error storing data:', error);
+        return false;
+    }
+};
+
+export const getData = async (key) => {
+    try {
+        const jsonValue = await AsyncStorage.getItem(key);
+        return jsonValue != null ? JSON.parse(jsonValue) : null;
+    } catch (error) {
+        console.error('Error getting data:', error);
+        return null;
+    }
+};
+
+export const removeData = async (key) => {
+    try {
+        await AsyncStorage.removeItem(key);
+        return true;
+    } catch (error) {
+        console.error('Error removing data:', error);
+        return false;
+    }
+};
+
+export const clearAllData = async () => {
+    try {
+        await AsyncStorage.multiRemove([STORAGE_KEYS.TOKEN, STORAGE_KEYS.USER_DATA]);
+        return true;
+    } catch (error) {
+        console.error('Error clearing data:', error);
+        return false;
+    }
+};
+src/utils/validation.js
+
+javascript
+export const validateEmail = (email) => {
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    return emailRegex.test(email);
+};
+
+export const validatePassword = (password) => {
+    return password && password.length >= 6;
+};
+
+export const validateName = (name) => {
+    return name && name.trim().length > 0;
+};
+
+export const validateLoginForm = (email, password) => {
+    const errors = {};
+    
+    if (!email) {
+        errors.email = 'Email is required';
+    } else if (!validateEmail(email)) {
+        errors.email = 'Please enter a valid email';
+    }
+    
+    if (!password) {
+        errors.password = 'Password is required';
+    } else if (!validatePassword(password)) {
+        errors.password = 'Password must be at least 6 characters';
+    }
+    
+    return {
+        isValid: Object.keys(errors).length === 0,
+        errors,
+    };
+};
+
+export const validateRegisterForm = (name, email, password, passwordConfirmation) => {
+    const errors = {};
+    
+    if (!name) {
+        errors.name = 'Name is required';
+    } else if (!validateName(name)) {
+        errors.name = 'Please enter a valid name';
+    }
+    
+    if (!email) {
+        errors.email = 'Email is required';
+    } else if (!validateEmail(email)) {
+        errors.email = 'Please enter a valid email';
+    }
+    
+    if (!password) {
+        errors.password = 'Password is required';
+    } else if (!validatePassword(password)) {
+        errors.password = 'Password must be at least 6 characters';
+    }
+    
+    if (!passwordConfirmation) {
+        errors.passwordConfirmation = 'Please confirm your password';
+    } else if (password !== passwordConfirmation) {
+        errors.passwordConfirmation = 'Passwords do not match';
+    }
+    
+    return {
+        isValid: Object.keys(errors).length === 0,
+        errors,
+    };
+};
+
+
+=====================================
+4. Services
+======================================
+
+
+src/services/api.js
+
+javascript
+import axios from 'axios';
+import { API_CONFIG, STORAGE_KEYS } from '../constants/config';
+import { getData } from '../utils/storage';
+
+const api = axios.create({
+    baseURL: API_CONFIG.BASE_URL,
+    timeout: API_CONFIG.TIMEOUT,
+    headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+    },
+});
+
+// Request interceptor to add token
+api.interceptors.request.use(
+    async (config) => {
+        const token = await getData(STORAGE_KEYS.TOKEN);
+        if (token) {
+            config.headers.Authorization = `Bearer ${token}`;
+        }
+        return config;
+    },
+    (error) => {
+        return Promise.reject(error);
+    }
+);
+
+// Response interceptor for error handling
+api.interceptors.response.use(
+    (response) => response,
+    async (error) => {
+        if (error.response?.status === 401) {
+            // Token expired or invalid
+            const { clearAllData } = require('../utils/storage');
+            await clearAllData();
+        }
+        return Promise.reject(error);
+    }
+);
+
+
+export default api;
+
+
+============================================
+src/services/authService.js
+
+==============================================
+
+javascript
+import api from './api';
+import { storeData, getData, clearAllData } from '../utils/storage';
+import { STORAGE_KEYS } from '../constants/config';
+
+class AuthService {
+    async login(credentials) {
+        try {
+            const response = await api.post('/login', credentials);
+            
+            if (response.data.status === 'success') {
+                await this.storeAuthData(
+                    response.data.authorisation.token,
+                    response.data.user
+                );
+            }
+            return response.data;
+        } catch (error) {
+            throw error.response?.data || { message: 'Login failed' };
+        }
+    }
+
+    async register(userData) {
+        try {
+            const response = await api.post('/register', userData);
+            
+            if (response.data.status === 'success') {
+                await this.storeAuthData(
+                    response.data.authorisation.token,
+                    response.data.user
+                );
+            }
+            return response.data;
+        } catch (error) {
+            throw error.response?.data || { message: 'Registration failed' };
+        }
+    }
+
+    async logout() {
+        try {
+            await api.post('/logout');
+        } catch (error) {
+            console.error('Logout error:', error);
+        } finally {
+            await this.clearAuthData();
+        }
+    }
+
+    async getCurrentUser() {
+        try {
+            const response = await api.get('/me');
+            if (response.data.status === 'success') {
+                await this.storeUserData(response.data.user);
+                return response.data.user;
+            }
+            return null;
+        } catch (error) {
+            console.error('Get current user error:', error);
+            return null;
+        }
+    }
+
+    async refreshToken() {
+        try {
+            const response = await api.post('/refresh');
+            if (response.data.status === 'success') {
+                await this.storeToken(response.data.authorisation.token);
+                return response.data.authorisation.token;
+            }
+            return null;
+        } catch (error) {
+            await this.clearAuthData();
+            return null;
+        }
+    }
+
+    async isAuthenticated() {
+        const token = await getData(STORAGE_KEYS.TOKEN);
+        return !!token;
+    }
+
+    async storeAuthData(token, user) {
+        await storeData(STORAGE_KEYS.TOKEN, token);
+        await storeData(STORAGE_KEYS.USER_DATA, user);
+    }
+
+    async storeToken(token) {
+        await storeData(STORAGE_KEYS.TOKEN, token);
+    }
+
+    async storeUserData(user) {
+        await storeData(STORAGE_KEYS.USER_DATA, user);
+    }
+
+    async clearAuthData() {
+        await clearAllData();
+    }
+}
+
+export default new AuthService();
+
+=====================================
+5. Auth Context
+=======================================
+
+
+src/contexts/AuthContext.js
+
+javascript
+import React, { createContext, useState, useContext, useEffect } from 'react';
+import authService from '../services/authService';
+import { getData } from '../utils/storage';
+import { STORAGE_KEYS } from '../constants/config';
+
+const AuthContext = createContext();
+
+export const useAuth = () => {
+    const context = useContext(AuthContext);
+    if (!context) {
+        throw new Error('useAuth must be used within an AuthProvider');
+    }
+    return context;
+};
+
+export const AuthProvider = ({ children }) => {
+    const [user, setUser] = useState(null);
+    const [isLoading, setIsLoading] = useState(true);
+
+    useEffect(() => {
+        loadStoredUser();
+    }, []);
+
+    const loadStoredUser = async () => {
+        try {
+            const storedUser = await getData(STORAGE_KEYS.USER_DATA);
+            const token = await getData(STORAGE_KEYS.TOKEN);
+            
+            if (storedUser && token) {
+                setUser(storedUser);
+                await refreshUserData();
+            }
+        } catch (error) {
+            console.error('Error loading stored user:', error);
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const login = async (email, password) => {
+        setIsLoading(true);
+        try {
+            const response = await authService.login({ email, password });
+            setUser(response.user);
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const register = async (name, email, password, passwordConfirmation) => {
+        setIsLoading(true);
+        try {
+            const response = await authService.register({ 
+                name, 
+                email, 
+                password, 
+                password_confirmation: passwordConfirmation 
+            });
+            setUser(response.user);
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const logout = async () => {
+        setIsLoading(true);
+        try {
+            await authService.logout();
+            setUser(null);
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const refreshUserData = async () => {
+        try {
+            const userData = await authService.getCurrentUser();
+            if (userData) {
+                setUser(userData);
+            }
+        } catch (error) {
+            console.error('Error refreshing user data:', error);
+        }
+    };
+
+    return (
+        <AuthContext.Provider value={{
+            user,
+            isLoading,
+            login,
+            register,
+            logout,
+            refreshUserData,
+        }}>
+            {children}
+        </AuthContext.Provider>
+    );
+};
+
+======================================
+6. Screens
+========================================
+
+
+src/screens/LoginScreen.js
+
+javascript
+import React, { useState } from 'react';
+import {
+    View,
+    Text,
+    StyleSheet,
+    KeyboardAvoidingView,
+    Platform,
+    ScrollView,
+    TouchableOpacity,
+    Alert,
+} from 'react-native';
+import { useAuth } from '../contexts/AuthContext';
+import { InputField } from '../components/InputField';
+import { CustomButton } from '../components/CustomButton';
+import { COLORS } from '../constants/colors';
+import { validateLoginForm } from '../utils/validation';
+
+export default function LoginScreen({ navigation }) {
+    const [email, setEmail] = useState('');
+    const [password, setPassword] = useState('');
+    const [loading, setLoading] = useState(false);
+    const [errors, setErrors] = useState({});
+    
+    const { login } = useAuth();
+
+    const handleLogin = async () => {
+        const { isValid, errors: validationErrors } = validateLoginForm(email, password);
+        
+        if (!isValid) {
+            setErrors(validationErrors);
+            return;
+        }
+        
+        setErrors({});
+        setLoading(true);
+        
+        try {
+            await login(email, password);
+            navigation.replace('Home');
+        } catch (error) {
+            Alert.alert(
+                'Login Failed',
+                error.message || 'Invalid email or password',
+                [{ text: 'OK' }]
+            );
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    return (
+        <KeyboardAvoidingView
+            style={styles.container}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+            <ScrollView contentContainerStyle={styles.scrollContainer}>
+                <View style={styles.header}>
+                    <Text style={styles.title}>Welcome Back</Text>
+                    <Text style={styles.subtitle}>Sign in to continue</Text>
+                </View>
+
+                <View style={styles.form}>
+                    <InputField
+                        label="Email"
+                        value={email}
+                        onChangeText={setEmail}
+                        placeholder="Enter your email"
+                        keyboardType="email-address"
+                        autoCapitalize="none"
+                        error={errors.email}
+                    />
+
+                    <InputField
+                        label="Password"
+                        value={password}
+                        onChangeText={setPassword}
+                        placeholder="Enter your password"
+                        secureTextEntry
+                        error={errors.password}
+                    />
+
+                    <CustomButton
+                        title="Login"
+                        onPress={handleLogin}
+                        loading={loading}
+                    />
+
+                    <View style={styles.footer}>
+                        <Text style={styles.footerText}>Don't have an account? </Text>
+                        <TouchableOpacity onPress={() => navigation.navigate('Register')}>
+                            <Text style={styles.linkText}>Sign Up</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </ScrollView>
+        </KeyboardAvoidingView>
+    );
+}
+
+const styles = StyleSheet.create({
+    container: {
+        flex: 1,
+        backgroundColor: COLORS.background,
+    },
+    scrollContainer: {
+        flexGrow: 1,
+        justifyContent: 'center',
+        paddingHorizontal: 24,
+        paddingVertical: 40,
+    },
+    header: {
+        marginBottom: 40,
+    },
+    title: {
+        fontSize: 32,
+        fontWeight: 'bold',
+        color: COLORS.primary,
+        marginBottom: 8,
+        textAlign: 'center',
+    },
+    subtitle: {
+        fontSize: 16,
+        color: COLORS.textLight,
+        textAlign: 'center',
+    },
+    form: {
+        gap: 16,
+    },
+    footer: {
+        flexDirection: 'row',
+        justifyContent: 'center',
+        marginTop: 20,
+    },
+    footerText: {
+        color: COLORS.textLight,
+        fontSize: 14,
+    },
+    linkText: {
+        color: COLORS.primary,
+        fontSize: 14,
+        fontWeight: '600',
+    },
+});
+
+
+======================================
+src/screens/RegisterScreen.js
+=======================================
+
+javascript
+import React, { useState } from 'react';
+import {
+    View,
+    Text,
+    StyleSheet,
+    KeyboardAvoidingView,
+    Platform,
+    ScrollView,
+    TouchableOpacity,
+    Alert,
+} from 'react-native';
+import { useAuth } from '../contexts/AuthContext';
+import { InputField } from '../components/InputField';
+import { CustomButton } from '../components/CustomButton';
+import { COLORS } from '../constants/colors';
+import { validateRegisterForm } from '../utils/validation';
+
+export default function RegisterScreen({ navigation }) {
+    const [name, setName] = useState('');
+    const [email, setEmail] = useState('');
+    const [password, setPassword] = useState('');
+    const [passwordConfirmation, setPasswordConfirmation] = useState('');
+    const [loading, setLoading] = useState(false);
+    const [errors, setErrors] = useState({});
+    
+    const { register } = useAuth();
+
+    const handleRegister = async () => {
+        const { isValid, errors: validationErrors } = validateRegisterForm(
+            name, 
+            email, 
+            password, 
+            passwordConfirmation
+        );
+        
+        if (!isValid) {
+            setErrors(validationErrors);
+            return;
+        }
+        
+        setErrors({});
+        setLoading(true);
+        
+        try {
+            await register(name, email, password, passwordConfirmation);
+            navigation.replace('Home');
+        } catch (error) {
+            Alert.alert(
+                'Registration Failed',
+                error.message || 'Unable to register. Please try again.',
+                [{ text: 'OK' }]
+            );
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    return (
+        <KeyboardAvoidingView
+            style={styles.container}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+            <ScrollView contentContainerStyle={styles.scrollContainer}>
+                <View style={styles.header}>
+                    <Text style={styles.title}>Create Account</Text>
+                    <Text style={styles.subtitle}>Sign up to get started</Text>
+                </View>
+
+                <View style={styles.form}>
+                    <InputField
+                        label="Full Name"
+                        value={name}
+                        onChangeText={setName}
+                        placeholder="Enter your full name"
+                        autoCapitalize="words"
+                        error={errors.name}
+                    />
+
+                    <InputField
+                        label="Email"
+                        value={email}
+                        onChangeText={setEmail}
+                        placeholder="Enter your email"
+                        keyboardType="email-address"
+                        autoCapitalize="none"
+                        error={errors.email}
+                    />
+
+                    <InputField
+                        label="Password"
+                        value={password}
+                        onChangeText={setPassword}
+                        placeholder="Create a password"
+                        secureTextEntry
+                        error={errors.password}
+                    />
+
+                    <InputField
+                        label="Confirm Password"
+                        value={passwordConfirmation}
+                        onChangeText={setPasswordConfirmation}
+                        placeholder="Confirm your password"
+                        secureTextEntry
+                        error={errors.passwordConfirmation}
+                    />
+
+                    <CustomButton
+                        title="Register"
+                        onPress={handleRegister}
+                        loading={loading}
+                    />
+
+                    <View style={styles.footer}>
+                        <Text style={styles.footerText}>Already have an account? </Text>
+                        <TouchableOpacity onPress={() => navigation.navigate('Login')}>
+                            <Text style={styles.linkText}>Sign In</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </ScrollView>
+        </KeyboardAvoidingView>
+    );
+}
+
+const styles = StyleSheet.create({
+    container: {
+        flex: 1,
+        backgroundColor: COLORS.background,
+    },
+    scrollContainer: {
+        flexGrow: 1,
+        justifyContent: 'center',
+        paddingHorizontal: 24,
+        paddingVertical: 40,
+    },
+    header: {
+        marginBottom: 40,
+    },
+    title: {
+        fontSize: 32,
+        fontWeight: 'bold',
+        color: COLORS.primary,
+        marginBottom: 8,
+        textAlign: 'center',
+    },
+    subtitle: {
+        fontSize: 16,
+        color: COLORS.textLight,
+        textAlign: 'center',
+    },
+    form: {
+        gap: 16,
+    },
+    footer: {
+        flexDirection: 'row',
+        justifyContent: 'center',
+        marginTop: 20,
+    },
+    footerText: {
+        color: COLORS.textLight,
+        fontSize: 14,
+    },
+    linkText: {
+        color: COLORS.primary,
+        fontSize: 14,
+        fontWeight: '600',
+    },
+});
+
+========================================
+src/screens/HomeScreen.js
+===========================================
+
+javascript
+import React from 'react';
+import {
+    View,
+    Text,
+    StyleSheet,
+    ScrollView,
+    TouchableOpacity,
+    Alert,
+} from 'react-native';
+import { useAuth } from '../contexts/AuthContext';
+import { COLORS } from '../constants/colors';
+
+export default function HomeScreen({ navigation }) {
+    const { user, logout } = useAuth();
+
+    const handleLogout = async () => {
+        Alert.alert(
+            'Logout',
+            'Are you sure you want to logout?',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                    text: 'Logout',
+                    style: 'destructive',
+                    onPress: async () => {
+                        await logout();
+                        navigation.replace('Logout');
+                    },
+                },
+            ]
+        );
+    };
+
+    const formatDate = (dateString) => {
+        if (!dateString) return 'N/A';
+        return new Date(dateString).toLocaleDateString('en-US', {
+            year: 'numeric',
+            month: 'long',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+        });
+    };
+
+    return (
+        <ScrollView style={styles.container}>
+            <View style={styles.header}>
+                <Text style={styles.welcomeText}>Welcome back!</Text>
+                <Text style={styles.userName}>{user?.name}</Text>
+            </View>
+
+            <View style={styles.card}>
+                <Text style={styles.cardTitle}>User Information</Text>
+                
+                <View style={styles.infoRow}>
+                    <Text style={styles.infoLabel}>Name:</Text>
+                    <Text style={styles.infoValue}>{user?.name}</Text>
+                </View>
+                
+                <View style={styles.infoRow}>
+                    <Text style={styles.infoLabel}>Email:</Text>
+                    <Text style={styles.infoValue}>{user?.email}</Text>
+                </View>
+                
+                <View style={styles.infoRow}>
+                    <Text style={styles.infoLabel}>User ID:</Text>
+                    <Text style={styles.infoValue}>{user?.id}</Text>
+                </View>
+                
+                <View style={styles.infoRow}>
+                    <Text style={styles.infoLabel}>Member Since:</Text>
+                    <Text style={styles.infoValue}>
+                        {formatDate(user?.created_at)}
+                    </Text>
+                </View>
+                
+                {user?.email_verified_at && (
+                    <View style={styles.infoRow}>
+                        <Text style={styles.infoLabel}>Verified:</Text>
+                        <Text style={[styles.infoValue, styles.verifiedText]}>
+                            Yes
+                        </Text>
+                    </View>
+                )}
+            </View>
+
+            <View style={styles.actions}>
+                <TouchableOpacity 
+                    style={styles.actionCard}
+                    onPress={() => navigation.navigate('Profile')}
+                >
+                    <Text style={styles.actionIcon}>👤</Text>
+                    <Text style={styles.actionTitle}>Profile</Text>
+                    <Text style={styles.actionDescription}>
+                        View and edit your profile information
+                    </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity 
+                    style={styles.actionCard}
+                    onPress={handleLogout}
+                >
+                    <Text style={styles.actionIcon}>🚪</Text>
+                    <Text style={styles.actionTitle}>Logout</Text>
+                    <Text style={styles.actionDescription}>
+                        Sign out of your account
+                    </Text>
+                </TouchableOpacity>
+            </View>
+        </ScrollView>
+    );
+}
+
+const styles = StyleSheet.create({
+    container: {
+        flex: 1,
+        backgroundColor: COLORS.background,
+    },
+    header: {
+        backgroundColor: COLORS.primary,
+        paddingHorizontal: 24,
+        paddingVertical: 40,
+        borderBottomLeftRadius: 24,
+        borderBottomRightRadius: 24,
+    },
+    welcomeText: {
+        fontSize: 16,
+        color: COLORS.white,
+        opacity: 0.9,
+        marginBottom: 8,
+    },
+    userName: {
+        fontSize: 28,
+        fontWeight: 'bold',
+        color: COLORS.white,
+    },
+    card: {
+        backgroundColor: COLORS.white,
+        borderRadius: 16,
+        padding: 20,
+        margin: 20,
+        marginTop: -20,
+        shadowColor: COLORS.black,
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.1,
+        shadowRadius: 8,
+        elevation: 3,
+    },
+    cardTitle: {
+        fontSize: 20,
+        fontWeight: 'bold',
+        color: COLORS.text,
+        marginBottom: 20,
+    },
+    infoRow: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        paddingVertical: 12,
+        borderBottomWidth: 1,
+        borderBottomColor: COLORS.border,
+    },
+    infoLabel: {
+        fontSize: 14,
+        fontWeight: '500',
+        color: COLORS.textLight,
+    },
+    infoValue: {
+        fontSize: 14,
+        color: COLORS.text,
+        fontWeight: '500',
+    },
+    verifiedText: {
+        color: COLORS.success,
+    },
+    actions: {
+        paddingHorizontal: 20,
+        gap: 16,
+    },
+    actionCard: {
+        backgroundColor: COLORS.white,
+        borderRadius: 12,
+        padding: 16,
+        flexDirection: 'column',
+        gap: 8,
+        shadowColor: COLORS.black,
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.05,
+        shadowRadius: 4,
+        elevation: 2,
+        marginBottom: 16,
+    },
+    actionIcon: {
+        fontSize: 32,
+    },
+    actionTitle: {
+        fontSize: 18,
+        fontWeight: '600',
+        color: COLORS.text,
+    },
+    actionDescription: {
+        fontSize: 14,
+        color: COLORS.textLight,
+    },
+});
+
+========================================
+src/screens/ProfileScreen.js
+===========================================
+
+javascript
+
+import React from 'react';
+import {
+    View,
+    Text,
+    StyleSheet,
+    ScrollView,
+    TouchableOpacity,
+    Alert,
+} from 'react-native';
+import { useAuth } from '../contexts/AuthContext';
+import { COLORS } from '../constants/colors';
+
+export default function ProfileScreen({ navigation }) {
+    const { user, logout } = useAuth();
+
+    const handleLogout = async () => {
+        Alert.alert(
+            'Logout',
+            'Are you sure you want to logout?',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                    text: 'Logout',
+                    style: 'destructive',
+                    onPress: async () => {
+                        await logout();
+                        navigation.replace('Logout');
+                    },
+                },
+            ]
+        );
+    };
+
+    return (
+        <ScrollView style={styles.container}>
+            <View style={styles.header}>
+                <View style={styles.avatarContainer}>
+                    <Text style={styles.avatarText}>
+                        {user?.name?.charAt(0).toUpperCase()}
+                    </Text>
+                </View>
+                <Text style={styles.userName}>{user?.name}</Text>
+                <Text style={styles.userEmail}>{user?.email}</Text>
+            </View>
+
+            <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Account Information</Text>
+                
+                <View style={styles.infoCard}>
+                    <View style={styles.infoItem}>
+                        <Text style={styles.infoLabel}>User ID</Text>
+                        <Text style={styles.infoValue}>{user?.id}</Text>
+                    </View>
+                    
+                    <View style={styles.infoItem}>
+                        <Text style={styles.infoLabel}>Account Type</Text>
+                        <Text style={styles.infoValue}>Standard User</Text>
+                    </View>
+                    
+                    <View style={styles.infoItem}>
+                        <Text style={styles.infoLabel}>Member Since</Text>
+                        <Text style={styles.infoValue}>
+                            {user?.created_at 
+                                ? new Date(user.created_at).toLocaleDateString('en-US', {
+                                    year: 'numeric',
+                                    month: 'long',
+                                    day: 'numeric',
+                                  })
+                                : 'N/A'
+                            }
+                        </Text>
+                    </View>
+                    
+                    <View style={styles.infoItem}>
+                        <Text style={styles.infoLabel}>Status</Text>
+                        <View style={styles.statusBadge}>
+                            <Text style={styles.statusText}>
+                                {user?.email_verified_at ? 'Verified' : 'Unverified'}
+                            </Text>
+                        </View>
+                    </View>
+                </View>
+            </View>
+
+            <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Actions</Text>
+                
+                <TouchableOpacity style={styles.menuItem}>
+                    <Text style={styles.menuIcon}>🔐</Text>
+                    <Text style={styles.menuText}>Change Password</Text>
+                    <Text style={styles.menuArrow}>→</Text>
+                </TouchableOpacity>
+                
+                <TouchableOpacity style={styles.menuItem}>
+                    <Text style={styles.menuIcon}>📧</Text>
+                    <Text style={styles.menuText}>Email Settings</Text>
+                    <Text style={styles.menuArrow}>→</Text>
+                </TouchableOpacity>
+                
+                <TouchableOpacity style={styles.menuItem} onPress={handleLogout}>
+                    <Text style={styles.menuIcon}>🚪</Text>
+                    <Text style={[styles.menuText, styles.logoutText]}>Logout</Text>
+                    <Text style={styles.menuArrow}>→</Text>
+                </TouchableOpacity>
+            </View>
+        </ScrollView>
+    );
+}
+
+const styles = StyleSheet.create({
+    container: {
+        flex: 1,
+        backgroundColor: COLORS.background,
+    },
+    header: {
+        backgroundColor: COLORS.primary,
+        alignItems: 'center',
+        paddingVertical: 48,
+        paddingHorizontal: 24,
+        borderBottomLeftRadius: 24,
+        borderBottomRightRadius: 24,
+    },
+    avatarContainer: {
+        width: 100,
+        height: 100,
+        borderRadius: 50,
+        backgroundColor: COLORS.white,
+        justifyContent: 'center',
+        alignItems: 'center',
+        marginBottom: 16,
+    },
+    avatarText: {
+        fontSize: 48,
+        fontWeight: 'bold',
+        color: COLORS.primary,
+    },
+    userName: {
+        fontSize: 24,
+        fontWeight: 'bold',
+        color: COLORS.white,
+        marginBottom: 4,
+    },
+    userEmail: {
+        fontSize: 14,
+        color: COLORS.white,
+        opacity: 0.9,
+    },
+    section: {
+        marginTop: 24,
+        paddingHorizontal: 20,
+    },
+    sectionTitle: {
+        fontSize: 18,
+        fontWeight: '600',
+        color: COLORS.text,
+        marginBottom: 16,
+    },
+    infoCard: {
+        backgroundColor: COLORS.white,
+        borderRadius: 12,
+        padding: 16,
+        gap: 16,
+        shadowColor: COLORS.black,
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.05,
+        shadowRadius: 4,
+        elevation: 2,
+    },
+    infoItem: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        paddingVertical: 8,
+    },
+    infoLabel: {
+        fontSize: 14,
+        color: COLORS.textLight,
+    },
+    infoValue: {
+        fontSize: 14,
+        fontWeight: '500',
+        color: COLORS.text,
+    },
+    statusBadge: {
+        backgroundColor: COLORS.success + '20',
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 8,
+    },
+    statusText: {
+        fontSize: 12,
+        color: COLORS.success,
+        fontWeight: '600',
+    },
+    menuItem: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: COLORS.white,
+        padding: 16,
+        borderRadius: 12,
+        marginBottom: 12,
+        shadowColor: COLORS.black,
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.05,
+        shadowRadius: 2,
+        elevation: 1,
+    },
+    menuIcon: {
+        fontSize: 24,
+        marginRight: 12,
+    },
+    menuText: {
+        flex: 1,
+        fontSize: 16,
+        color: COLORS.text,
+    },
+    logoutText: {
+        color: COLORS.error,
+    },
+    menuArrow: {
+        fontSize: 18,
+        color: COLORS.textLight,
+    },
+});
+
+
+==================================
+src/screens/LogoutScreen.js
+====================================
+
+javascript
+
+
+import React, { useEffect } from 'react';
+import {
+    View,
+    Text,
+    StyleSheet,
+    TouchableOpacity,
+} from 'react-native';
+import { COLORS } from '../constants/colors';
+
+export default function LogoutScreen({ navigation }) {
+    useEffect(() => {
+        // Auto redirect to login after 3 seconds
+        const timer = setTimeout(() => {
+            navigation.replace('Login');
+        }, 3000);
+
+        return () => clearTimeout(timer);
+    }, []);
+
+    return (
+        <View style={styles.container}>
+            <View style={styles.content}>
+                <Text style={styles.emoji}>👋</Text>
+                <Text style={styles.title}>You've Been Logged Out</Text>
+                <Text style={styles.message}>
+                    Thank you for using our app. You have been successfully logged out.
+                </Text>
+                <TouchableOpacity 
+                    style={styles.button}
+                    onPress={() => navigation.replace('Login')}
+                >
+                    <Text style={styles.buttonText}>Login Again</Text>
+                </TouchableOpacity>
+                <Text style={styles.timerText}>
+                    Redirecting to login in 3 seconds...
+                </Text>
+            </View>
+        </View>
+    );
+}
+
+const styles = StyleSheet.create({
+    container: {
+        flex: 1,
+        backgroundColor: COLORS.background,
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    content: {
+        alignItems: 'center',
+        paddingHorizontal: 24,
+    },
+    emoji: {
+        fontSize: 80,
+        marginBottom: 20,
+    },
+    title: {
+        fontSize: 24,
+        fontWeight: 'bold',
+        color: COLORS.text,
+        marginBottom: 12,
+        textAlign: 'center',
+    },
+    message: {
+        fontSize: 16,
+        color: COLORS.textLight,
+        textAlign: 'center',
+        marginBottom: 30,
+        lineHeight: 24,
+    },
+    button: {
+        backgroundColor: COLORS.primary,
+        paddingHorizontal: 32,
+        paddingVertical: 14,
+        borderRadius: 12,
+        marginBottom: 20,
+    },
+    buttonText: {
+        color: COLORS.white,
+        fontSize: 16,
+        fontWeight: '600',
+    },
+    timerText: {
+        fontSize: 14,
+        color: COLORS.textLight,
+    },
+});
+
+
+========================================
+7. App Entry Point
+=========================================
+
+App.js
+
+javascript
+
+
+import React from 'react';
+import { NavigationContainer } from '@react-navigation/native';
+import { createStackNavigator } from '@react-navigation/stack';
+import { AuthProvider, useAuth } from './src/contexts/AuthContext';
+import { LoadingSpinner } from './src/components/LoadingSpinner';
+
+import LoginScreen from './src/screens/LoginScreen';
+import RegisterScreen from './src/screens/RegisterScreen';
+import HomeScreen from './src/screens/HomeScreen';
+import ProfileScreen from './src/screens/ProfileScreen';
+import LogoutScreen from './src/screens/LogoutScreen';
+
+const Stack = createStackNavigator();
+
+function AppNavigator() {
+    const { user, isLoading } = useAuth();
+
+    if (isLoading) {
+        return <LoadingSpinner />;
+    }
+
+    return (
+        <Stack.Navigator>
+            {!user ? (
+                // Auth Stack - User not logged in
+                <>
+                    <Stack.Screen 
+                        name="Login" 
+                        component={LoginScreen} 
+                        options={{ headerShown: false }}
+                    />
+                    <Stack.Screen 
+                        name="Register" 
+                        component={RegisterScreen} 
+                        options={{ headerShown: false }}
+                    />
+                    <Stack.Screen 
+                        name="Logout" 
+                        component={LogoutScreen} 
+                        options={{ headerShown: false }}
+                    />
+                </>
+            ) : (
+                // App Stack - User logged in
+                <>
+                    <Stack.Screen 
+                        name="Home" 
+                        component={HomeScreen} 
+                        options={{ 
+                            title: 'Dashboard',
+                            headerStyle: { backgroundColor: '#6366f1' },
+                            headerTintColor: '#fff',
+                            headerTitleStyle: { fontWeight: 'bold' },
+                        }}
+                    />
+                    <Stack.Screen 
+                        name="Profile" 
+                        component={ProfileScreen} 
+                        options={{ 
+                            title: 'My Profile',
+                            headerStyle: { backgroundColor: '#6366f1' },
+                            headerTintColor: '#fff',
+                        }}
+                    />
+                </>
+            )}
+        </Stack.Navigator>
+    );
+}
+
+export default function App() {
+    return (
+        <AuthProvider>
+            <NavigationContainer>
+                <AppNavigator />
+            </NavigationContainer>
+        </AuthProvider>
+    );
+}
+
+=====================================
+Running the App
+=======================================
+
+
+bash
+# Install all dependencies
+npm install
+
+# Start the Expo development server
+npx expo start
+
+# Run on Android emulator
+npx expo start --android
+
+# Run on iOS simulator (Mac only)
+npx expo start --ios
+
+# Run on physical device
+# 1. Install Expo Go app from Play Store/App Store
+# 2. Scan QR code from terminal
+
+# Clear cache if needed
+npx expo start -c
+
+
+=======================
+
+
+
+API Configuration Update
+Make sure to update the BASE_URL in src/constants/config.js:
+
+javascript
+
+export const API_CONFIG = {
+    // For Android Emulator
+    BASE_URL: 'http://10.0.2.2:8000/api',
+    
+    // For iOS Simulator
+    // BASE_URL: 'http://localhost:8000/api',
+    
+    // For Physical Device (find your computer's IP)
+    // Run 'ipconfig' on Windows or 'ifconfig' on Mac/Linux
+    // BASE_URL: 'http://192.168.1.100:8000/api',
+    
+    TIMEOUT: 10000,
+};
+
+
+
+=============================================
+
+
+
+
+
